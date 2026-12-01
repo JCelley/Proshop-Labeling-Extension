@@ -10,6 +10,10 @@
   const equalsLabel = (a,b) => norm(a).replace(/:$/,"").toLowerCase() === norm(b).replace(/:$/,"").toLowerCase();
   const esc = (s) => (s || "").replaceAll("&","&amp;").replaceAll("<","&lt;").replaceAll(">","&gt;");
 
+  // Share helpers with kanban.js (content scripts share one isolated world).
+  // Function declarations below are hoisted, so they're safe to reference here.
+  window.__APW = { norm, txt, esc, equalsLabel, findRowValueIn, getImageUrl, openPreviewWindow };
+
   // page flags
   const isTool = /\/procnc\/tools\//i.test(location.pathname);
   const isCots = /\/procnc\/ots\//i.test(location.pathname);

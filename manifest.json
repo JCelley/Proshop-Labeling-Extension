@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "APW Labels for ProShop (Unofficial)",
-  "version": "0.7",
-  "description": "One-click label previews for ProShop (Tools, COTS, Work Orders, Fixtures, Sequence Tags). Runs locally; no data collected.",
+  "version": "0.8",
+  "description": "One-click label previews for ProShop (Tools, COTS, Work Orders, Fixtures, Sequence Tags) plus COTS Kanban shelf labels, order cards and low-stock board. Runs locally; no data collected.",
 
   "permissions": [],
   "host_permissions": [
@@ -18,7 +18,7 @@
         "https://*.proshopcloud.com/procnc/*",
         "https://*.proshoperp.com/procnc/*"
       ],
-      "js": ["config.js", "content.js"],
+      "js": ["config.js", "qrcode.js", "content.js", "kanban.js"],
       "run_at": "document_idle",
       "all_frames": true
     }
