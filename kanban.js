@@ -40,8 +40,9 @@
   function cleanRecordUrl(href) {
     try {
       const u = new URL(href, location.origin);
-      const path = u.pathname.replace(/(\$|%24).*$/i, "");
-      return u.origin + path;
+      // Keep ProShop's trailing "$" (record URLs look like /procnc/ots/KAN/KAN-104$), drop what follows it.
+      const m = u.pathname.match(/^(.*?)(?:\$|%24)/i);
+      return u.origin + (m ? m[1] + "$" : u.pathname);
     } catch { return String(href || ""); }
   }
   function idFromUrl(href) {
@@ -74,7 +75,9 @@
   // Returns the value for `label`, "" if the field exists but is blank, or null if the label isn't on the page.
   // (The shared findRowValueIn falls through to the *next* row's label when a value is blank, so check rows first.)
   // Cell text without ProShop's (i) tooltip text, which sits inside label/header cells.
-  const TOOLTIP_SEL = '[role="tooltip"], [class*="tooltip" i], [class*="popover" i], [data-toggle="tooltip"] + *';
+  // ProShop's help icons are <a class="help-icon-link"><svg><title>help text</title></svg></a>.
+  // (Not [class*=tooltip]: vendor links carry class "htmlTooltip" and must be kept.)
+  const TOOLTIP_SEL = 'a.help-icon-link, svg, [role="tooltip"], .tooltiptext';
   function cellText(c) {
     if (!c) return "";
     if (c.querySelector?.(TOOLTIP_SEL)) {
@@ -108,7 +111,24 @@
     }
     return null;
   }
-  function pick(root, labels) {
+  // ProShop's internal field names (data-att-name="..." / row class "ots-...") — stable no matter
+  // how the label is worded or decorated. Checked before the visible labels.
+  const ATTRS = Object.assign({
+    id: ["otsid"], type: ["otsType"], aka: ["aka"], qty: ["qtyInShop"], min: ["minimumquantityonhand"]
+  }, kcfg.proshopAttrs || {});
+  function attrValue(root, names) {
+    for (const n of names || []) {
+      let tr = null;
+      try { tr = root.querySelector(`[data-att-name="${n}"]`)?.closest("tr") || root.querySelector(`tr.ots-${n}`); } catch { continue; }
+      if (!tr || tr.closest("thead")) continue;
+      return cellText(tr.querySelector("td.plainvalue") || tr.children[1]);
+    }
+    return null;
+  }
+
+  function pick(root, labels, key) {
+    const a = key ? attrValue(root, ATTRS[key]) : null;
+    if (a != null) return a;
     for (const l of labels) {
       const v = fieldValue(root, l);
       if (v != null) return v;
@@ -162,6 +182,17 @@
       const img = el && (el.tagName === "IMG" ? el : el.querySelector("img"));
       if (img?.getAttribute("src")) return abs(img.getAttribute("src"));
     }
+    // ProShop keeps item photos in "Resources": an <h2>Resources</h2> followed by a card of
+    // .attachment-item pictures. Taken as-is (no size check — it may not have loaded yet).
+    const okSrc = (i) => i.getAttribute("src") && !BAD_IMG.test(i.getAttribute("src"));
+    for (const h of doc.querySelectorAll("h1,h2,h3")) {
+      if (labelKey(cellText(h)) !== "resources") continue;
+      const box = h.nextElementSibling;
+      const img = box && [...box.querySelectorAll("img")].find(okSrc);
+      if (img) return abs(img.getAttribute("src"));
+    }
+    const att = [...doc.querySelectorAll(".attachment-item img")].find(okSrc);
+    if (att) return abs(att.getAttribute("src"));
     for (const img of doc.querySelectorAll("img")) {
       const src = img.getAttribute("src") || "";
       if (!src || /^data:image\/gif/i.test(src)) continue;
@@ -190,7 +221,7 @@
   function extractFromDoc(doc, url) {
     const body  = doc.body || doc.documentElement;
     const panel = findPanelIn(body, PANEL_TITLE) || body;
-    const get = (key) => pick(panel, FIELDS[key]) || (panel !== body ? pick(body, FIELDS[key]) : "");
+    const get = (key) => pick(panel, FIELDS[key], key) || (panel !== body ? pick(body, FIELDS[key], key) : "");
     const id = (get("id") || idFromUrl(url)).toUpperCase();
     return {
       id,
