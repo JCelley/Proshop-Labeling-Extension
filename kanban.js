@@ -63,7 +63,10 @@
     }
     return null;
   }
-  const ALL_LABELS = new Set(Object.values(FIELDS).flat().map((l) => norm(l).replace(/:$/, "").toLowerCase()));
+  // Known field names + other ProShop column headers, so a header is never mistaken for a value.
+  const OTHER_HEADERS = ["Approved Brand", "Cost", "Lead time", "Multiplier Markup", "Qty Needed", "Qty Available",
+    "Qty On Order", "PO# In / Item#", "WO# Out", "Rack", "Shelf", "Position", "Depth", "Note", "Notes"];
+  const ALL_LABELS = new Set([...Object.values(FIELDS).flat(), ...OTHER_HEADERS].map((l) => norm(l).replace(/:$/, "").toLowerCase()));
   // Lower-case label without a leading (i)/◉ icon glyph or trailing colon.
   const labelKey = (s) => norm(s).replace(/^[^A-Za-z0-9#]+/, "").replace(/:$/, "").toLowerCase();
   const looksLikeLabel = (v) => /:$/.test(norm(v)) || ALL_LABELS.has(labelKey(v));
@@ -175,6 +178,15 @@
     return "";
   }
 
+  // Backup for vendor: first vendor-record link inside the Purchasing panel (e.g. "McMaster-Carr").
+  function purchasingVendorLink(root) {
+    const panel = findPanelIn(root, "Purchasing");
+    if (!panel) return "";
+    const a = panel.querySelector('a[href*="vendor" i], a[href*="supplier" i]');
+    const v = cellText(a);
+    return v && !looksLikeLabel(v) ? v : "";
+  }
+
   function extractFromDoc(doc, url) {
     const body  = doc.body || doc.documentElement;
     const panel = findPanelIn(body, PANEL_TITLE) || body;
@@ -189,7 +201,7 @@
       min:         num(get("min")),          // Safety Stock; also the default order qty
       location:    get("location") || columnValue(body, FIELDS.location) || locationFromTable(body),
       // Vendor / EDP# live in the Purchasing table as columns, so read them column-first.
-      vendor:      columnValue(body, FIELDS.vendor) || get("vendor"),
+      vendor:      columnValue(body, FIELDS.vendor) || purchasingVendorLink(body) || get("vendor"),
       edp:         columnValue(body, FIELDS.edp) || get("edp"),
       image:       findImage(doc, url, doc === document),
       url:         cleanRecordUrl(url)
@@ -255,8 +267,6 @@
   function orderMarkup(item, i = 0) {
     const { name } = names(item);
     // EDP# first: if the line has to clip, the vendor name's tail goes, not the part number.
-    const vend = [item.edp ? `<b>EDP#</b> ${esc(item.edp)}` : "", item.vendor ? esc(item.vendor) : ""]
-      .filter(Boolean).join(" · ");
     const q = item.orderQty ?? item.min; // defaults to Safety Stock; adjustable in the print window
     const qty = q != null && q !== "" ? esc(fmt(+q)) : "—";
     return `
@@ -267,8 +277,9 @@
           <div class="top">${badge(item)}<span class="id" data-fit="0.22,0.13">${esc(item.id)}</span></div>
           <div class="name" data-fit="0.12,0.08">${esc(name)}</div>
           <div class="loc" data-fit="0.12,0.075"><b>LOC</b> ${esc(item.location || "—")}</div>
-          ${vend ? `<div class="vend" data-fit="0.1,0.08">${vend}</div>` : ""}
-          <div class="qtyrow" data-fit="0.17,0.1"><span class="ql">ORDER QTY</span> <span class="qv" id="qv-${i}">${qty}</span></div>
+          <div class="vend" data-fit="0.12,0.075"><b>VENDOR</b> ${esc(item.vendor || "—")}</div>
+          <div class="qtyrow" data-fit="0.17,0.1"><span class="ql">ORDER QTY</span> <span class="qv" id="qv-${i}">${qty}</span>${
+            item.edp ? ` <span class="edp"><b>EDP#</b> ${esc(item.edp)}</span>` : ""}</div>
         </div>
         <div class="qr">${qrSvg(item.url)}</div>
       </div>`;
@@ -295,7 +306,9 @@
       .name { font-weight: 700; }
       .desc { font-weight: 400; color: #222; font-size: 0.09in; line-height: 1.15; overflow-wrap: anywhere;
         display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
-      .meta, .vend { font-weight: 400; }
+      .meta { font-weight: 400; }
+      .vend { font-weight: 700; }
+      .qtyrow .edp { font-size: 0.62em; font-weight: 700; margin-left: 0.05in; vertical-align: middle; }
       .meta b, .vend b { font-weight: 800; font-size: 0.85em; }
 
       .pic { display: flex; align-items: center; justify-content: center; overflow: hidden; min-width: 0; }
@@ -306,7 +319,7 @@
       .shelf.noimg { grid-template-columns: 1fr 0.85in; padding-left: 0.12in; }
 
       /* Order card: black REORDER band | picture | body | QR  (no picture: band | body | QR) */
-      .order { grid-template-columns: 0.26in 0.75in 1fr 0.7in; gap: 0.06in; padding: 0.06in 0.07in 0.06in 0.06in; }
+      .order { grid-template-columns: 0.26in 0.62in 1fr 0.7in; gap: 0.06in; padding: 0.06in 0.07in 0.06in 0.06in; }
       .order.noimg { grid-template-columns: 0.28in 1fr 0.78in; gap: 0.07in; }
       .order .body { gap: 0.015in; }
       .band { background: #000; color: #fff; border-radius: 0.04in; display: flex; align-items: center; justify-content: center; }
