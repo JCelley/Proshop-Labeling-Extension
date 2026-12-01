@@ -33,14 +33,17 @@ window.PROSHOP_LABEL_CONFIG = {
       type:        ['COTS Type', 'Type'],
       aka:         ['A.K.A.', 'AKA'],
       description: ['Description'],
-      qty:         ['Qty', 'Qty On Hand', 'On Hand', 'Quantity', 'Current Qty'],
-      // Min is both the reorder trigger and the quantity printed on the order card.
-      min:         ['Min Qty', 'Minimum Qty', 'Min', 'Minimum', 'Reorder Point', 'Min Stock', 'Reorder Level'],
-      // Read from a "Location: ..." field, or else the first row of a table with a Location column.
+      qty:         ['Qty In Shop', 'Qty', 'Qty On Hand', 'On Hand', 'Quantity'],
+      // Min = ProShop "Safety Stock" (Inventory Highlights). It's the reorder trigger and the
+      // default order qty on the order card (adjustable in the print window).
+      min:         ['Safety Stock', 'Min Qty', 'Minimum Qty', 'Min', 'Reorder Point'],
+      // A "Location: ..." field or Location column if one exists; otherwise built from locationColumns.
       location:    ['Location', 'Bin Location', 'Bin', 'Storage Location'],
       vendor:      ['Vendor', 'Preferred Vendor', 'Supplier'],
       edp:         ['EDP#', 'EDP #', 'EDP', 'Vendor Part #', 'Mfg Part #']
     },
+    // Storage table on the COTS record: [column header, short name printed on the label]
+    locationColumns: [['Rack', 'Rack'], ['Shelf', 'Shelf'], ['Position', 'Pos']],
     panelTitle: 'COTS Details',   // record panel searched first
     lowFactor: 1.25,              // "Low" column = qty within 25% above min
     concurrency: 4,               // record pages fetched at once when building the board

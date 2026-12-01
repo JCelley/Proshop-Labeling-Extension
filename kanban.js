@@ -15,12 +15,13 @@
     type:       ["COTS Type", "Type"],
     aka:        ["A.K.A.", "AKA"],
     description:["Description"],
-    qty:        ["Qty", "Qty On Hand", "On Hand", "Quantity", "Current Qty"],
-    min:        ["Reorder Point", "Min Qty", "Minimum Qty", "Min Stock", "Min", "Reorder Level"],
+    qty:        ["Qty In Shop", "Qty", "Qty On Hand", "On Hand", "Quantity"],
+    min:        ["Safety Stock", "Min Qty", "Minimum Qty", "Min", "Reorder Point"],
     location:   ["Location", "Bin Location", "Bin", "Storage Location"],
     vendor:     ["Vendor", "Preferred Vendor", "Supplier"],
     edp:        ["EDP#", "EDP #", "EDP", "Vendor Part #", "Mfg Part #"]
   }, kcfg.fields || {});
+  const LOCATION_COLUMNS = kcfg.locationColumns || [["Rack", "Rack"], ["Shelf", "Shelf"], ["Position", "Pos"]];
   const PANEL_TITLE = kcfg.panelTitle || "COTS Details";
   const LOW_FACTOR  = kcfg.lowFactor  ?? 1.25;
   const CONCURRENCY = kcfg.concurrency ?? 4;
@@ -63,22 +64,45 @@
     return null;
   }
   const ALL_LABELS = new Set(Object.values(FIELDS).flat().map((l) => norm(l).replace(/:$/, "").toLowerCase()));
-  const labelKey = (s) => norm(s).replace(/:$/, "").toLowerCase();
+  // Lower-case label without a leading (i)/◉ icon glyph or trailing colon.
+  const labelKey = (s) => norm(s).replace(/^[^A-Za-z0-9#]+/, "").replace(/:$/, "").toLowerCase();
   const looksLikeLabel = (v) => /:$/.test(norm(v)) || ALL_LABELS.has(labelKey(v));
 
   // Returns the value for `label`, "" if the field exists but is blank, or null if the label isn't on the page.
   // (The shared findRowValueIn falls through to the *next* row's label when a value is blank, so check rows first.)
+  // Cell text without ProShop's (i) tooltip text, which sits inside label/header cells.
+  const TOOLTIP_SEL = '[role="tooltip"], [class*="tooltip" i], [class*="popover" i], [data-toggle="tooltip"] + *';
+  function cellText(c) {
+    if (!c) return "";
+    if (c.querySelector?.(TOOLTIP_SEL)) {
+      const clone = c.cloneNode(true);
+      clone.querySelectorAll(TOOLTIP_SEL).forEach((t) => t.remove());
+      return norm(clone.textContent);
+    }
+    return norm(c.innerText ?? c.textContent);
+  }
+  // "Safety Stock:" matches "Safety Stock"; so does "Safety Stock: <leftover help text>".
+  const labelMatches = (text, want) => { const k = labelKey(text); return k === want || k.startsWith(want + ":"); };
+
   function fieldValue(root, label) {
     const want = labelKey(label);
     for (const r of root.querySelectorAll("tr")) {
+      if (r.closest("thead")) continue; // header rows are column titles, not label/value pairs
       const cells = [...r.children];
-      const i = cells.findIndex((c) => labelKey(c.innerText ?? c.textContent) === want);
-      if (i === -1 || cells[i].tagName === "TH") continue; // skip table header rows
-      const v = norm(cells[i + 1]?.innerText ?? cells[i + 1]?.textContent ?? "");
+      const i = cells.findIndex((c) => labelMatches(cellText(c), want));
+      if (i === -1 || cells[i].tagName === "TH") continue;
+      const v = cellText(cells[i + 1]);
       if (!looksLikeLabel(v)) return v;
     }
-    const v = A.findRowValueIn ? norm(A.findRowValueIn(root, label)) : "";
-    if (v && !looksLikeLabel(v)) return v;
+    // Non-table layout: a short label element followed by its value element (e.g. the Description
+    // panel title + text box). Never uses table header cells — those are column titles.
+    for (const el of root.querySelectorAll("h1,h2,h3,h4,h5,h6,label,dt,span,div,b,strong,p")) {
+      if (el.closest("thead") || el.children.length > 3) continue;
+      if ((el.textContent || "").length > 200) continue;
+      if (!labelMatches(cellText(el), want)) continue;
+      const v = cellText(el.nextElementSibling);
+      if (v && !looksLikeLabel(v)) return v;
+    }
     return null;
   }
   function pick(root, labels) {
@@ -95,12 +119,29 @@
     for (const t of root.querySelectorAll("table")) {
       const headRow = t.querySelector("thead tr") || t.querySelector("tr");
       if (!headRow) continue;
-      const idx = [...headRow.children].findIndex((h) => want.includes(labelKey(h.innerText ?? h.textContent)));
+      const idx = [...headRow.children].findIndex((h) => want.some((w) => labelMatches(cellText(h), w)));
       if (idx === -1) continue;
       for (const r of t.querySelectorAll("tbody tr")) {
         if (r === headRow) continue;
-        const v = norm(r.children[idx]?.innerText ?? r.children[idx]?.textContent ?? "");
+        const v = cellText(r.children[idx]);
         if (v && !looksLikeLabel(v)) return v;
+      }
+    }
+    return "";
+  }
+
+  // Storage location from the Rack / Shelf / Position table → "Rack 3 · Shelf B · Pos 2" (first filled row).
+  function locationFromTable(root) {
+    for (const t of root.querySelectorAll("table")) {
+      const headRow = t.querySelector("thead tr") || t.querySelector("tr");
+      if (!headRow) continue;
+      const heads = [...headRow.children].map((h) => labelKey(cellText(h)));
+      const cols = LOCATION_COLUMNS.map(([h, short]) => [heads.indexOf(labelKey(h)), short]).filter(([i]) => i !== -1);
+      if (!cols.length) continue;
+      for (const r of t.querySelectorAll("tbody tr")) {
+        if (r === headRow) continue;
+        const parts = cols.map(([i, short]) => { const v = cellText(r.children[i]); return v ? `${short} ${v}` : ""; }).filter(Boolean);
+        if (parts.length) return parts.join(" · ");
       }
     }
     return "";
@@ -145,10 +186,11 @@
       aka:         get("aka"),
       description: get("description"),
       qty:         num(get("qty")),
-      min:         num(get("min")),          // min is also the order quantity
-      location:    get("location") || columnValue(body, FIELDS.location),
-      vendor:      get("vendor"),
-      edp:         get("edp"),
+      min:         num(get("min")),          // Safety Stock; also the default order qty
+      location:    get("location") || columnValue(body, FIELDS.location) || locationFromTable(body),
+      // Vendor / EDP# live in the Purchasing table as columns, so read them column-first.
+      vendor:      columnValue(body, FIELDS.vendor) || get("vendor"),
+      edp:         columnValue(body, FIELDS.edp) || get("edp"),
       image:       findImage(doc, url, doc === document),
       url:         cleanRecordUrl(url)
     };
@@ -210,12 +252,13 @@
       </div>`;
   }
 
-  function orderMarkup(item) {
+  function orderMarkup(item, i = 0) {
     const { name } = names(item);
     // EDP# first: if the line has to clip, the vendor name's tail goes, not the part number.
     const vend = [item.edp ? `<b>EDP#</b> ${esc(item.edp)}` : "", item.vendor ? esc(item.vendor) : ""]
       .filter(Boolean).join(" · ");
-    const qty = item.min != null ? esc(fmt(item.min)) : "—"; // order qty = min
+    const q = item.orderQty ?? item.min; // defaults to Safety Stock; adjustable in the print window
+    const qty = q != null && q !== "" ? esc(fmt(+q)) : "—";
     return `
       <div class="label order ${item.image ? "" : "noimg"}">
         <div class="band"><span>REORDER</span></div>
@@ -225,7 +268,7 @@
           <div class="name" data-fit="0.12,0.08">${esc(name)}</div>
           <div class="loc" data-fit="0.12,0.075"><b>LOC</b> ${esc(item.location || "—")}</div>
           ${vend ? `<div class="vend" data-fit="0.1,0.08">${vend}</div>` : ""}
-          <div class="qtyrow" data-fit="0.17,0.1"><span class="ql">ORDER QTY</span> <span class="qv">${qty}</span></div>
+          <div class="qtyrow" data-fit="0.17,0.1"><span class="ql">ORDER QTY</span> <span class="qv" id="qv-${i}">${qty}</span></div>
         </div>
         <div class="qr">${qrSvg(item.url)}</div>
       </div>`;
@@ -274,11 +317,20 @@
       .loc { font-weight: 700; }
       .loc b { font-weight: 800; font-size: 0.8em; }
 
+      .toolbar { max-width: 6.5in; margin: 0 auto 0.2in; background: #111; color: #fff; border-radius: 8px;
+        padding: 10px 14px; display: flex; flex-wrap: wrap; align-items: center; gap: 10px 16px; font-size: 14px; }
+      .tb-title { font-weight: 700; }
+      .tb-title span { font-weight: 400; opacity: .7; font-size: 12px; }
+      .tb-fields { display: flex; flex-wrap: wrap; gap: 8px 14px; flex: 1; }
+      .tb-fields label { display: flex; align-items: center; gap: 6px; font-size: 13px; }
+      .tb-fields input { width: 80px; font-size: 16px; font-weight: 700; padding: 4px 6px; border-radius: 5px; border: 0; }
+      #apw-print { background: #fff; color: #111; border: 0; border-radius: 6px; padding: 8px 16px; font-weight: 700; font-size: 14px; cursor: pointer; }
+
       @media screen {
         body { background: #e9e9e9; padding: 0.25in; }
         .label { background: #fff; margin: 0 auto 0.2in; box-shadow: 0 1px 6px rgba(0,0,0,.25); }
       }
-      @media print { body { background: none; padding: 0; } .label { box-shadow: none; margin: 0; } }
+      @media print { body { background: none; padding: 0; } .label { box-shadow: none; margin: 0; } .toolbar { display: none !important; } }
     `;
   }
 
@@ -311,13 +363,42 @@
     if (!win) return;
     const doc = win.document;
     const title = (kind === "order" ? "Order Card" : "Shelf Label") + (items.length > 1 ? `s (${items.length})` : ` — ${items[0].id}`);
-    const body = items.map(kind === "order" ? orderMarkup : shelfMarkup).join("\n");
+    const isOrder = kind === "order";
+    const body = items.map(isOrder ? orderMarkup : shelfMarkup).join("\n");
+    // Order cards: on-screen order-qty boxes (never printed), prefilled with Safety Stock.
+    const toolbar = isOrder ? `
+      <div class="toolbar">
+        <div class="tb-title">Order qty <span>(starts at Safety Stock — change it, then print)</span></div>
+        <div class="tb-fields">${items.map((it, i) => `
+          <label>${items.length > 1 ? `<span>${esc(it.id)}</span>` : ""}
+            <input type="number" min="0" step="any" data-i="${i}" value="${esc(it.min != null ? fmt(it.min) : "")}" placeholder="qty">
+          </label>`).join("")}
+        </div>
+        <button type="button" id="apw-print">Print${items.length > 1 ? ` ${items.length} cards` : ""}</button>
+      </div>` : "";
     doc.open();
-    doc.write(`<!doctype html><html><head><meta charset="utf-8"><title>${esc(title)}</title><style>${labelCSS()}</style></head><body>${body}</body></html>`);
+    doc.write(`<!doctype html><html><head><meta charset="utf-8"><title>${esc(title)}</title><style>${labelCSS()}</style></head><body>${toolbar}${body}</body></html>`);
     doc.close();
+
+    if (isOrder) {
+      doc.addEventListener("input", (ev) => {
+        const inp = ev.target.closest?.("input[data-i]");
+        if (!inp) return;
+        const v = inp.value.trim();
+        const qv = doc.getElementById("qv-" + inp.dataset.i);
+        if (qv) qv.textContent = v === "" ? "—" : fmt(+v);
+        autoFit(doc);
+      });
+      doc.addEventListener("keydown", (ev) => {
+        if (ev.key === "Enter" && ev.target.matches?.("input[data-i]")) { ev.preventDefault(); win.print(); }
+      });
+      doc.getElementById("apw-print")?.addEventListener("click", () => win.print());
+    }
+
     const onReady = async () => {
       autoFit(doc);
-      if (!autoPrint) return;
+      if (isOrder) { const first = doc.querySelector("input[data-i]"); first?.focus(); first?.select(); }
+      if (!autoPrint || isOrder) return; // order cards wait for the qty check + Print click
       // Don't print until pictures have loaded (or failed / 5 s timeout).
       const imgs = [...doc.images].filter((i) => !i.complete);
       await Promise.race([
@@ -349,7 +430,7 @@
     for (const t of root.querySelectorAll("table")) {
       const head = t.querySelector("thead");
       if (!head) continue;
-      const headers = [...head.querySelectorAll("th,td")].map((h) => norm(h.innerText ?? h.textContent).replace(/:$/, "").toLowerCase());
+      const headers = [...head.querySelectorAll("th,td")].map((h) => labelKey(cellText(h)));
       const iId = headerIndex(headers, FIELDS.id);
       const iQty = headerIndex(headers, ["Qty", "Quantity"]);
       if (iId !== -1 && iQty !== -1) return { table: t, headers };
@@ -435,10 +516,10 @@
   }
 
   const COLUMNS = [
-    { key: "reorder", title: "Reorder now", hint: "Qty at or below min" },
-    { key: "low",     title: "Low",         hint: `Qty within ${Math.round((LOW_FACTOR - 1) * 100)}% of min` },
-    { key: "ok",      title: "OK",          hint: "Above min" },
-    { key: "nomin",   title: "No min set",  hint: "Add a reorder point in ProShop" }
+    { key: "reorder", title: "Reorder now", hint: "Qty in shop at or below Safety Stock" },
+    { key: "low",     title: "Low",         hint: `Within ${Math.round((LOW_FACTOR - 1) * 100)}% above Safety Stock` },
+    { key: "ok",      title: "OK",          hint: "Above Safety Stock" },
+    { key: "nomin",   title: "No min set",  hint: "Set Safety Stock on the COTS record in ProShop" }
   ];
 
   function sortItems(a, b) {
@@ -452,7 +533,7 @@
     const { name, desc } = names(item);
     const qtyLine = item.loaded
       ? `<span class="q">Qty <b>${esc(item.qty != null ? fmt(item.qty) : "?")}</b></span>
-         <span class="q">Min <b>${esc(item.min != null ? fmt(item.min) : "—")}</b></span>`
+         <span class="q">Safety <b>${esc(item.min != null ? fmt(item.min) : "—")}</b></span>`
       : `<span class="q muted">Loading…</span>`;
     const extra = [item.location && `Loc ${esc(item.location)}`, item.vendor && esc(item.vendor), item.edp && `EDP# ${esc(item.edp)}`]
       .filter(Boolean).join(" · ");
