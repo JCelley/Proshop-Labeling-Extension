@@ -245,10 +245,10 @@
 
   const pic = (item) => (item.image ? `<div class="pic"><img src="${esc(item.image)}" alt=""></div>` : "");
 
-  function shelfMarkup(item) {
+  function shelfMarkup(item, i = 0) {
     const { name, desc } = names(item);
     const meta = [
-      `<b>LOC</b> ${esc(item.location || "—")}`,
+      `<b>LOC</b> <span id="loc-${i}">${esc(item.location || "—")}</span>`,
       `<b>MIN</b> ${esc(item.min != null ? fmt(item.min) : "—")}`
     ].join(" &nbsp;·&nbsp; ");
     return `
@@ -266,7 +266,6 @@
 
   function orderMarkup(item, i = 0) {
     const { name } = names(item);
-    // EDP# first: if the line has to clip, the vendor name's tail goes, not the part number.
     const q = item.orderQty ?? item.min; // defaults to Safety Stock; adjustable in the print window
     const qty = q != null && q !== "" ? esc(fmt(+q)) : "—";
     return `
@@ -276,7 +275,7 @@
         <div class="body">
           <div class="top">${badge(item)}<span class="id" data-fit="0.22,0.13">${esc(item.id)}</span></div>
           <div class="name" data-fit="0.12,0.08">${esc(name)}</div>
-          <div class="loc" data-fit="0.12,0.075"><b>LOC</b> ${esc(item.location || "—")}</div>
+          <div class="loc" data-fit="0.12,0.075"><b>LOC</b> <span id="loc-${i}">${esc(item.location || "—")}</span></div>
           <div class="vend" data-fit="0.12,0.075"><b>VENDOR</b> ${esc(item.vendor || "—")}</div>
           <div class="qtyrow" data-fit="0.17,0.1"><span class="ql">ORDER QTY</span> <span class="qv" id="qv-${i}">${qty}</span>${
             item.edp ? ` <span class="edp"><b>EDP#</b> ${esc(item.edp)}</span>` : ""}</div>
@@ -334,9 +333,13 @@
         padding: 10px 14px; display: flex; flex-wrap: wrap; align-items: center; gap: 10px 16px; font-size: 14px; }
       .tb-title { font-weight: 700; }
       .tb-title span { font-weight: 400; opacity: .7; font-size: 12px; }
-      .tb-fields { display: flex; flex-wrap: wrap; gap: 8px 14px; flex: 1; }
-      .tb-fields label { display: flex; align-items: center; gap: 6px; font-size: 13px; }
-      .tb-fields input { width: 80px; font-size: 16px; font-weight: 700; padding: 4px 6px; border-radius: 5px; border: 0; }
+      .tb-rows { display: flex; flex-direction: column; gap: 6px; flex: 1; min-width: 3in; }
+      .tb-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; }
+      .tb-id { font-weight: 800; min-width: 70px; }
+      .tb-row label { display: flex; align-items: center; gap: 6px; font-size: 13px; }
+      .tb-row input { font-size: 15px; font-weight: 700; padding: 4px 6px; border-radius: 5px; border: 0; }
+      .tb-row input[data-f="loc"] { width: 190px; }
+      .tb-row input[data-f="qty"] { width: 70px; }
       #apw-print { background: #fff; color: #111; border: 0; border-radius: 6px; padding: 8px 16px; font-weight: 700; font-size: 14px; cursor: pointer; }
 
       @media screen {
@@ -369,56 +372,68 @@
     return win;
   }
 
+  // Locations typed in the print window, remembered per COTS Id in this browser (ProShop often has none).
+  const LOC_KEY = (id) => "apw-kanban-loc:" + String(id || "").toUpperCase();
+  const savedLoc = (id) => { try { return localStorage.getItem(LOC_KEY(id)) || ""; } catch { return ""; } };
+  const saveLoc = (id, v) => {
+    try { v ? localStorage.setItem(LOC_KEY(id), v) : localStorage.removeItem(LOC_KEY(id)); } catch { /* storage blocked */ }
+  };
+
   // kind: "shelf" | "order". hostWin: window that received the click (so pop-up blockers allow it).
-  function renderLabels(items, kind, { hostWin, autoPrint = false } = {}) {
+  // The window has an on-screen (never printed) box per label: Location, plus Order qty on order cards.
+  function renderLabels(items, kind, { hostWin } = {}) {
     if (!items.length) return;
     const win = openWin(hostWin, 900, 700);
     if (!win) return;
     const doc = win.document;
-    const title = (kind === "order" ? "Order Card" : "Shelf Label") + (items.length > 1 ? `s (${items.length})` : ` — ${items[0].id}`);
     const isOrder = kind === "order";
+    const many = items.length > 1;
+    const title = (isOrder ? "Order Card" : "Shelf Label") + (many ? `s (${items.length})` : ` — ${items[0].id}`);
+    // Location: ProShop's value if it has one, else what was typed last time for this item.
+    items = items.map((it) => ({ ...it, location: it.location || savedLoc(it.id) }));
     const body = items.map(isOrder ? orderMarkup : shelfMarkup).join("\n");
-    // Order cards: on-screen order-qty boxes (never printed), prefilled with Safety Stock.
-    const toolbar = isOrder ? `
+    const toolbar = `
       <div class="toolbar">
-        <div class="tb-title">Order qty <span>(starts at Safety Stock — change it, then print)</span></div>
-        <div class="tb-fields">${items.map((it, i) => `
-          <label>${items.length > 1 ? `<span>${esc(it.id)}</span>` : ""}
-            <input type="number" min="0" step="any" data-i="${i}" value="${esc(it.min != null ? fmt(it.min) : "")}" placeholder="qty">
-          </label>`).join("")}
+        <div class="tb-title">Check before printing <span>(these boxes don't print)</span></div>
+        <div class="tb-rows">${items.map((it, i) => `
+          <div class="tb-row">
+            ${many ? `<span class="tb-id">${esc(it.id)}</span>` : ""}
+            <label>Location <input type="text" data-i="${i}" data-f="loc" value="${esc(it.location)}" placeholder="e.g. Cab 3 / Shelf B"></label>
+            ${isOrder ? `<label>Order qty <input type="number" min="0" step="any" data-i="${i}" data-f="qty"
+              value="${esc(it.min != null ? fmt(it.min) : "")}" placeholder="qty"></label>` : ""}
+          </div>`).join("")}
         </div>
-        <button type="button" id="apw-print">Print${items.length > 1 ? ` ${items.length} cards` : ""}</button>
-      </div>` : "";
+        <button type="button" id="apw-print">Print${many ? ` ${items.length} ${isOrder ? "cards" : "labels"}` : ""}</button>
+      </div>`;
     doc.open();
     doc.write(`<!doctype html><html><head><meta charset="utf-8"><title>${esc(title)}</title><style>${labelCSS()}</style></head><body>${toolbar}${body}</body></html>`);
     doc.close();
 
-    if (isOrder) {
-      doc.addEventListener("input", (ev) => {
-        const inp = ev.target.closest?.("input[data-i]");
-        if (!inp) return;
-        const v = inp.value.trim();
-        const qv = doc.getElementById("qv-" + inp.dataset.i);
-        if (qv) qv.textContent = v === "" ? "—" : fmt(+v);
-        autoFit(doc);
-      });
-      doc.addEventListener("keydown", (ev) => {
-        if (ev.key === "Enter" && ev.target.matches?.("input[data-i]")) { ev.preventDefault(); win.print(); }
-      });
-      doc.getElementById("apw-print")?.addEventListener("click", () => win.print());
-    }
-
-    const onReady = async () => {
+    doc.addEventListener("input", (ev) => {
+      const inp = ev.target.closest?.("input[data-i]");
+      if (!inp) return;
+      const i = inp.dataset.i, v = inp.value.trim();
+      if (inp.dataset.f === "loc") {
+        const el = doc.getElementById("loc-" + i);
+        if (el) el.textContent = v || "—";
+        saveLoc(items[i].id, v);
+      } else {
+        const el = doc.getElementById("qv-" + i);
+        if (el) el.textContent = v === "" ? "—" : fmt(+v);
+      }
       autoFit(doc);
-      if (isOrder) { const first = doc.querySelector("input[data-i]"); first?.focus(); first?.select(); }
-      if (!autoPrint || isOrder) return; // order cards wait for the qty check + Print click
-      // Don't print until pictures have loaded (or failed / 5 s timeout).
-      const imgs = [...doc.images].filter((i) => !i.complete);
-      await Promise.race([
-        Promise.all(imgs.map((i) => new Promise((r) => { i.onload = i.onerror = r; }))),
-        new Promise((r) => setTimeout(r, 5000))
-      ]);
-      win.focus(); setTimeout(() => win.print(), 250);
+    });
+    doc.addEventListener("keydown", (ev) => {
+      if (ev.key === "Enter" && ev.target.matches?.("input[data-i]")) { ev.preventDefault(); win.print(); }
+    });
+    doc.getElementById("apw-print")?.addEventListener("click", () => win.print());
+
+    const onReady = () => {
+      autoFit(doc);
+      // Jump to the first box that still needs filling (blank location, else the order qty).
+      const inputs = [...doc.querySelectorAll("input[data-i]")];
+      const target = inputs.find((x) => x.dataset.f === "loc" && !x.value) || inputs.find((x) => x.dataset.f === "qty") || inputs[0];
+      target?.focus(); target?.select?.();
     };
     // rAF after layout; timer fallback because hidden/background windows pause rAF.
     let ran = false;
@@ -548,7 +563,8 @@
       ? `<span class="q">Qty <b>${esc(item.qty != null ? fmt(item.qty) : "?")}</b></span>
          <span class="q">Safety <b>${esc(item.min != null ? fmt(item.min) : "—")}</b></span>`
       : `<span class="q muted">Loading…</span>`;
-    const extra = [item.location && `Loc ${esc(item.location)}`, item.vendor && esc(item.vendor), item.edp && `EDP# ${esc(item.edp)}`]
+    const loc = item.location || savedLoc(item.id);
+    const extra = [loc && `Loc ${esc(loc)}`, item.vendor && esc(item.vendor), item.edp && `EDP# ${esc(item.edp)}`]
       .filter(Boolean).join(" · ");
     return `
       <div class="card st-${st} ${isKan(item) ? "is-kan" : ""}">
@@ -662,9 +678,9 @@
       } else if (act === "print-reorder-orders") {
         const list = items.filter((it) => statusOf(it) === "reorder");
         if (!list.length) { win.alert("Nothing is at or below its reorder point."); return; }
-        renderLabels(list, "order", { hostWin: win, autoPrint: true });
+        renderLabels(list, "order", { hostWin: win });
       } else if (act === "print-all-shelf") {
-        renderLabels(items, "shelf", { hostWin: win, autoPrint: true });
+        renderLabels(items, "shelf", { hostWin: win });
       }
     });
 
